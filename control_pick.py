@@ -17,8 +17,12 @@ from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QRunnable, QThreadPoo
 from PyQt5.QtGui import QFont, QColor, QKeySequence, QPainter, QCursor
 
 # --- CONSTANTS ---
-FLOW_ZONES = ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "B5", "HV", "FD", "C1", "C2", "C3", "C4", "KHO_E", "TOP"]
-
+FLOW_ZONES = [
+    "A1", "A2", "A3", "A4",
+    "B1", "B2", "B3", "B4", "B5", "HV", "FD", "DG",
+    "EF", "ES1", "STE",
+    "KHO_E"
+]
 # Danh sách Zone cố định
 ZONE_CFG_A = {"A1", "A2", "A3", "A4"}
 ZONE_CFG_A12 = {"A1", "A2"}
@@ -1305,26 +1309,24 @@ class MainWindow(QMainWindow):
         normal_grid = QGridLayout()
         normal_grid.setSpacing(int(6 * self.scale))
 
-        # Hàng 0: 6 ô đơn (Toàn bộ phân khu đơn của Block A và Block B)
+        # Hàng 0: A, A1-2, A3-4, B, B2
         self.create_zone_box(normal_grid, "Block A", "#10B981", 0, 0, True, watermark_text="A")
         self.create_zone_box(normal_grid, "Block A 1-2", "#059669", 0, 1, True, watermark_text="A1-2")
         self.create_zone_box(normal_grid, "Block A 3-4", "#047857", 0, 2, True, watermark_text="A3-4")
         self.create_zone_box(normal_grid, "Block B", "#F59E0B", 0, 3, True, watermark_text="B")
         self.create_zone_box(normal_grid, "Block B2", "#D97706", 0, 4, True, watermark_text="B2")
-        self.create_zone_box(normal_grid, "Block B4", "#B45309", 0, 5, True, watermark_text="B4")
 
-        # Hàng 1: 6 ô (C, E, A&B, B&C, A&B&C, A&B&C&E -> Lưới 2x6 cân xứng hoàn hảo)
-        self.create_zone_box(normal_grid, "Block C", "#8B5CF6", 1, 0, True, watermark_text="C")
-        self.create_zone_box(normal_grid, "Block A&B", "#3B82F6", 1, 1, True, watermark_text="AB")
-        self.create_zone_box(normal_grid, "Block B&C", "#3B82F6", 1, 2, True, watermark_text="BC")
-        self.create_zone_box(normal_grid, "Block A&B&C", "#EF4444", 1, 3, True, watermark_text="ABC")
-        self.create_zone_box(normal_grid, "Block E", "#EC4899", 1, 4, True, watermark_text="E")
-        self.create_zone_box(normal_grid, "Block A&B&C&E", "#9333EA", 1, 5, True, watermark_text="ABCE")
+        # Hàng 1: B4, C, A&B, E, A&B&C&E
+        self.create_zone_box(normal_grid, "Block B4", "#B45309", 1, 0, True, watermark_text="B4")
+        self.create_zone_box(normal_grid, "Block C", "#8B5CF6", 1, 1, True, watermark_text="C")
+        self.create_zone_box(normal_grid, "Block A&B", "#3B82F6", 1, 2, True, watermark_text="AB")
+        self.create_zone_box(normal_grid, "Block E", "#EC4899", 1, 3, True, watermark_text="E")
+        self.create_zone_box(normal_grid, "Block A&B&C&E", "#9333EA", 1, 4, True, watermark_text="ABCE")
 
-        # Thiết lập độ giãn đều cho 2 hàng và 6 cột
+        # Chia đều 2 hàng, 5 cột
         normal_grid.setRowStretch(0, 1)
         normal_grid.setRowStretch(1, 1)
-        for c in range(6):
+        for c in range(5):
             normal_grid.setColumnStretch(c, 1)
 
         normal_layout_main.addLayout(normal_grid)
@@ -1342,28 +1344,33 @@ class MainWindow(QMainWindow):
 
         flow_color_a = "#06B6D4"
         flow_color_b = "#F97316"
-        flow_color_c = "#8B5CF6"
         flow_color_d = "#10B981"
+        flow_color_e = "#EC4899"
 
-        self.create_zone_box(flow_grid, "A1", flow_color_a, 0, 0, True, watermark_text="A1")
-        self.create_zone_box(flow_grid, "A2", flow_color_a, 0, 1, True, watermark_text="A2")
-        self.create_zone_box(flow_grid, "A3", flow_color_a, 0, 2, True, watermark_text="A3")
-        self.create_zone_box(flow_grid, "A4", flow_color_a, 0, 3, True, watermark_text="A4")
-        self.create_zone_box(flow_grid, "B1", flow_color_b, 0, 4, True, watermark_text="B1")
-        self.create_zone_box(flow_grid, "B2", flow_color_b, 0, 5, True, watermark_text="B2")
-        self.create_zone_box(flow_grid, "B3", flow_color_b, 0, 6, True, watermark_text="B3")
-        self.create_zone_box(flow_grid, "B4", flow_color_b, 0, 7, True, watermark_text="B4")
-        self.create_zone_box(flow_grid, "B5", flow_color_b, 0, 8, True, watermark_text="B5")
+        # Hàng 0: 9 ô, mỗi ô rộng 2 cột (tổng 18)
+        self.create_zone_box(flow_grid, "A1", flow_color_a, 0, 0, True, colspan=2, watermark_text="A1")
+        self.create_zone_box(flow_grid, "A2", flow_color_a, 0, 2, True, colspan=2, watermark_text="A2")
+        self.create_zone_box(flow_grid, "A3", flow_color_a, 0, 4, True, colspan=2, watermark_text="A3")
+        self.create_zone_box(flow_grid, "A4", flow_color_a, 0, 6, True, colspan=2, watermark_text="A4")
+        self.create_zone_box(flow_grid, "B1", flow_color_b, 0, 8, True, colspan=2, watermark_text="B1")
+        self.create_zone_box(flow_grid, "B2", flow_color_b, 0, 10, True, colspan=2, watermark_text="B2")
+        self.create_zone_box(flow_grid, "B3", flow_color_b, 0, 12, True, colspan=2, watermark_text="B3")
+        self.create_zone_box(flow_grid, "B4", flow_color_b, 0, 14, True, colspan=2, watermark_text="B4")
+        self.create_zone_box(flow_grid, "DG", flow_color_b, 0, 16, True, colspan=2, watermark_text="DG")
 
-        self.create_zone_box(flow_grid, "HV", flow_color_b, 1, 0, True, watermark_text="HV")
-        self.create_zone_box(flow_grid, "FD", flow_color_b, 1, 1, True, watermark_text="FD")
-        self.create_zone_box(flow_grid, "C1", flow_color_c, 1, 2, True, watermark_text="C1")
-        self.create_zone_box(flow_grid, "C2", flow_color_c, 1, 3, True, watermark_text="C2")
-        self.create_zone_box(flow_grid, "C3", flow_color_c, 1, 4, True, watermark_text="C3")
-        self.create_zone_box(flow_grid, "C4", flow_color_c, 1, 5, True, watermark_text="C4")
+        # Hàng 1: 6 ô, mỗi ô rộng 3 cột (tổng 18)
+        self.create_zone_box(flow_grid, "HV", flow_color_b, 1, 0, True, colspan=3, watermark_text="HV")
+        self.create_zone_box(flow_grid, "FD", flow_color_b, 1, 3, True, colspan=3, watermark_text="FD")
+        self.create_zone_box(flow_grid, "KHO_E", flow_color_d, 1, 6, True, colspan=3, watermark_text="KHO E")
+        self.create_zone_box(flow_grid, "EF", flow_color_e, 1, 9, True, colspan=3, watermark_text="EF")
+        self.create_zone_box(flow_grid, "ES1", flow_color_e, 1, 12, True, colspan=3, watermark_text="ES1")
+        self.create_zone_box(flow_grid, "STE", flow_color_e, 1, 15, True, colspan=3, watermark_text="STE")
 
-        self.create_zone_box(flow_grid, "KHO_E", flow_color_d, 1, 7, is_grid=True, colspan=2, watermark_text="KHO E")
-        self.create_zone_box(flow_grid, "TOP", flow_color_d, 1, 6, True, watermark_text="TOP")
+        # Chia đều 2 hàng, 18 cột
+        flow_grid.setRowStretch(0, 1)
+        flow_grid.setRowStretch(1, 1)
+        for c in range(18):
+            flow_grid.setColumnStretch(c, 1)
 
         flow_layout_main.addLayout(flow_grid)
         self.stacked_widget.addWidget(flow_container)
@@ -2058,7 +2065,7 @@ class MainWindow(QMainWindow):
 
         self.update_all_badges()
         self.lbl_status.setText("✅ Đã đồng bộ Firebase thành công!")
-        self.lbl_status.setStyleSheet("color: #10B981;")
+        self.lbl_status.setStyleSheet("color:  #10B981;")
         self.refresh_wms_tasks()
         self.trigger_search_update()
 
