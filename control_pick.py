@@ -23,6 +23,7 @@ FLOW_ZONES = [
     "EF", "ES1", "STE",
     "KHO_E"
 ]
+FLOW_5AM_GROUPS = ["VNVLFPOG0396"]   # Group cho Flow 5AM
 # Danh sách Zone cố định
 ZONE_CFG_A = {"A1", "A2", "A3", "A4"}
 ZONE_CFG_A12 = {"A1", "A2"}
@@ -263,7 +264,7 @@ class WMSUpdateRuleThread(QThread):
         is_none = self.target_zone == ""
 
         is_day_shift = self.config_data.get("DayShift", True)
-        normal_channels = ["50011", "50021", "50032", "50057"] if is_day_shift else ["50011", "50021", "50032"]
+        normal_channels = ["50011", "50021", "50032"] if is_day_shift else ["50011", "50021", "50032","50057"]
 
         if self.target_zone == "KHO_E":
             groups = {}
@@ -373,7 +374,8 @@ class WMSUpdateRuleThread(QThread):
             do_post(all_staff, ["SA4"], ["SA4"], normal_channels, ["VNVLFPOG0053"], "Unassigned Staff")
         elif is_flow:
             flow_ssaq_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") == "Q"]
-            flow_normal_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") != "Q"]
+            flow_normal_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") not in ("Q", "F")]
+            flow_5am_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") == "F"]
             do_post(
                 flow_normal_staff,
                 ["SA4"],
@@ -390,6 +392,14 @@ class WMSUpdateRuleThread(QThread):
                 ["VNVLFPOG0387", "VNVLFPOG0391"],
                 "Flow IntraNDD"
             )
+            do_post(
+                flow_5am_staff,
+                ["SA4"],
+                [self.target_zone],
+                normal_channels,
+                FLOW_5AM_GROUPS,
+                "Flow 5AM"
+            )
         else:
             target_z_list = list(normal_zones) if normal_zones else ["SA4"]
             do_post(normal_staff, target_z_list, ["SA4"], normal_channels, ["VNVLFPOG0053"], "Normal Staff")
@@ -397,7 +407,7 @@ class WMSUpdateRuleThread(QThread):
                     "Express All")
             do_post(urgent_ahm_staff, target_z_list, ["SA4"], ["50033", "50044"], ["VNVLFPOG0053"], "AHM Staff")
             do_post(urgent_sdd_staff, target_z_list, ["SA4"], ["50051"], ["VNVLFPOG0053"], "SDD Staff")
-            do_post(urgent_ndd_staff, target_z_list, ["SA4"], ["50057", "50021"], ["VNVLFPOG0053"], "NDD Staff")
+            do_post(urgent_ndd_staff, target_z_list, ["SA4"], ["50057"], ["VNVLFPOG0053"], "NDD Staff")
 
 
 class FetchTasksThread(QThread):
@@ -719,6 +729,7 @@ class FetchFlowTasksThread(QThread):
 
         flow_counts = {zone: 0 for zone in FLOW_ZONES}
         ssaq_counts = {zone: 0 for zone in FLOW_ZONES}
+        am5_counts = {zone: 0 for zone in FLOW_ZONES}
         kho_e_counts = {"PT_N": 0, "PT_Q": 0, "TV": 0, "MGTL": 0, "GD": 0}
 
         def fetch_group(group_id, target_dict):
@@ -749,9 +760,10 @@ class FetchFlowTasksThread(QThread):
             except Exception:
                 pass
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as executor:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
             f1 = executor.submit(fetch_group, "VNVLFPOG0189", flow_counts)
             f2 = executor.submit(fetch_group, "VNVLFPOG0387", ssaq_counts)
+            f_5am = [executor.submit(fetch_group, g, am5_counts) for g in FLOW_5AM_GROUPS]
             f3 = executor.submit(fetch_group_total, "VNVLFPOG0211", "PT_N")
             f4 = executor.submit(fetch_group_total, "VNVLFPOG0219", "PT_Q")
             f5 = executor.submit(fetch_group_total, "VNVLFPOG0220", "TV")
@@ -759,9 +771,9 @@ class FetchFlowTasksThread(QThread):
             f7 = executor.submit(fetch_group_total, "VNVLFPOG0222", "GD")
 
 
-            concurrent.futures.wait([f1, f2, f3, f4, f5, f6, f7])
+            concurrent.futures.wait([f1, f2, f3, f4, f5, f6, f7] + f_5am)
 
-        self.tasks_fetched.emit({"normal": flow_counts, "ssaq": ssaq_counts, "kho_e": kho_e_counts})
+        self.tasks_fetched.emit({"normal": flow_counts, "ssaq": ssaq_counts, "am5": am5_counts, "kho_e": kho_e_counts})
 
 
 class FirebaseUpdateThread(QThread):
@@ -1114,6 +1126,8 @@ class ZoneListWidget(QListWidget):
                             prefix = "🚀 "
                         elif urg == "Q":
                             prefix = "🚀 "
+                        elif urg == "F":
+                            prefix = "⏰ "
 
                     taken_item.setText(f'{prefix}{data.get("name", "N/A")} - {data.get("wms_id", "")}')
                     taken_item.setForeground(QColor(data.get("color", "#1E293B")))
@@ -1143,6 +1157,7 @@ class MainWindow(QMainWindow):
         self.dynamic_task_counts = {}
         self.flow_task_counts = {}
         self.flow_ssaq_counts = {}
+        self.flow_5am_counts = {}
         self.kho_e_task_counts = {}
 
         self.badges = {}
@@ -1443,6 +1458,8 @@ class MainWindow(QMainWindow):
                         prefix = "🚀 "
                     elif urg == "Q":
                         prefix = "🚀 "
+                    elif urg == "F":
+                        prefix = "⏰ "
 
                 base_text = f'{prefix}{name_raw} - {wms_id}'
 
@@ -1580,11 +1597,18 @@ class MainWindow(QMainWindow):
                     f"background-color: #FFFFFF; color: #9333EA; font-weight: 600; border: 1px solid #D8B4FE; border-radius: 4px; padding: 4px 6px; font-size: {font_size_badge}px;")
                 lbl_ssaq.setAlignment(Qt.AlignCenter)
 
+                lbl_5am = QLabel("⏰ 0")
+                lbl_5am.setStyleSheet(
+                    f"background-color: #FFFFFF; color: #D97706; font-weight: 600; border: 1px solid #FCD34D; border-radius: 4px; padding: 4px 6px; font-size: {font_size_badge}px;")
+                lbl_5am.setAlignment(Qt.AlignCenter)
+
                 h_layout.addWidget(lbl_flow)
                 h_layout.addWidget(lbl_ssaq)
+                h_layout.addWidget(lbl_5am)
                 h_layout.addStretch()
                 badges_dict["flow"] = lbl_flow
                 badges_dict["ssaq"] = lbl_ssaq
+                badges_dict["am5"] = lbl_5am
 
             self.badges[lw_id] = badges_dict
 
@@ -1648,6 +1672,8 @@ class MainWindow(QMainWindow):
                     q_qty = self.flow_ssaq_counts.get(z_id, 0)
                     if "flow" in b_dict: b_dict["flow"].setText(f"📦 {f_qty}")
                     if "ssaq" in b_dict: b_dict["ssaq"].setText(f"🚀 {q_qty}")
+                    a_qty = self.flow_5am_counts.get(z_id, 0)
+                    if "am5" in b_dict: b_dict["am5"].setText(f"⏰ {a_qty}")
 
         if hasattr(self, 'btn_tab_normal'):
             self.btn_tab_normal.setText(f"🎯 PICK NORMAL (👤 Tổng: {total_normal})")
@@ -1726,6 +1752,8 @@ class MainWindow(QMainWindow):
                 prefix = "🚀 "
             elif urg == "Q":
                 prefix = "🚀 "
+            elif urg == "F":
+                prefix = "⏰ "
 
         item.setText(f'{prefix}{data.get("name", "N/A")} - {data.get("wms_id", "")}')
         item.setForeground(QColor(data.get("color", "#1E293B")))
@@ -1795,6 +1823,8 @@ class MainWindow(QMainWindow):
                 prefix = "🚀 "
             elif urg == "Q":
                 prefix = "🚀 "
+            elif urg == "F":
+                prefix = "⏰ "
         item.setText(f'{prefix}{data.get("name", "N/A")} - {data.get("wms_id", "")}')
         item.setData(Qt.UserRole, data)
 
@@ -1811,7 +1841,7 @@ class MainWindow(QMainWindow):
         data = item.data(Qt.UserRole)
         menu = QMenu(self)
 
-        act_y = act_a = act_s = act_v = act_n = act_q = None
+        act_y = act_a = act_s = act_v = act_n = act_q = act_f = None
         actions_kho_e = {}
 
         if not data.get("block"):
@@ -1826,6 +1856,7 @@ class MainWindow(QMainWindow):
         elif data.get("block") in FLOW_ZONES:
             act_n = menu.addAction("📦 Gán Flow Thường")
             act_q = menu.addAction("🚀 Gán Flow IntraNDD")
+            act_f = menu.addAction("⏰ Gán Flow 5AM")
             menu.addSeparator()
         elif data.get("block") not in FLOW_ZONES:
             act_n = menu.addAction("👤 Gán Đơn Bình Thường")
@@ -1909,6 +1940,16 @@ class MainWindow(QMainWindow):
             self.start_thread(wms_thread)
             self.trigger_search_update()
 
+        elif act_f and action == act_f:
+            data["urgent"] = "F"
+            item.setText(f'⏰ {data.get("name", "N/A")} - {data.get("wms_id", "")}')
+            item.setData(Qt.UserRole, data)
+            self.current_firebase_data[data["user_id"]] = data
+            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
+            self.start_thread(wms_thread)
+            self.trigger_search_update()
+
         elif act_q and action == act_q:
             data["urgent"] = "Q"
             item.setText(f'🚀 {data.get("name", "N/A")} - {data.get("wms_id", "")}')
@@ -1982,6 +2023,7 @@ class MainWindow(QMainWindow):
     def on_flow_tasks_fetched(self, counts):
         self.flow_task_counts = counts.get("normal", {})
         self.flow_ssaq_counts = counts.get("ssaq", {})
+        self.flow_5am_counts = counts.get("am5", {})
         self.kho_e_task_counts = counts.get("kho_e", {})
         self.update_all_badges()
 
@@ -2055,6 +2097,8 @@ class MainWindow(QMainWindow):
                     prefix = "🚀 "
                 elif urg == "Q":
                     prefix = "🚀 "
+                elif urg == "F":
+                    prefix = "⏰ "
 
             item.setText(f'{prefix}{v.get("name", "N/A")} - {v.get("wms_id", "")}')
             item.setForeground(QColor(v.get("color", "#1E293B")))
