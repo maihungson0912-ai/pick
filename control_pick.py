@@ -20,12 +20,12 @@ from PyQt5.QtGui import QFont, QColor, QKeySequence, QPainter, QCursor
 FLOW_ZONES = [
     "A1", "A2", "A3", "A4",
     "B1", "B2", "B3", "B4", "B5", "FD",
-    "EF", "ES1", "STE",
+    "EF", "ES123", "STE",
     "HV_DG", "SPP_PP",
     "KHO_E"
 ]
 # Ô gộp: 1 ô Flow nhưng gán nhiều khu cùng lúc
-FLOW_ZONE_MEMBERS = {"SPP_PP": ["SPP", "PP"], "HV_DG": ["HV", "DG"]}
+FLOW_ZONE_MEMBERS = {"SPP_PP": ["SPP", "PP"], "HV_DG": ["HV", "DG"], "ES123": ["ES1", "ES2", "ES3"]}
 _FLOW_MEMBER_AREAS = [m for ms in FLOW_ZONE_MEMBERS.values() for m in ms]
 FLOW_5AM_GROUPS = ["VNVLFPOG0396"]   # Group cho Flow 5AM
 # Danh sách Zone cố định
@@ -38,7 +38,7 @@ ZONE_CFG_B2 = {"B2"}
 ZONE_CFG_B4 = {"B4"}
 
 ZONE_CFG_C = {"C1", "C2", "C3", "C4",}
-ZONE_CFG_E = {"E1", "E2", "E3", "E4", "TOP", "REP", "FDS", "EF", "STE", "ES1", "PP", "SPP","ES2"}
+ZONE_CFG_E = {"E1", "E2", "E3", "E4", "TOP", "REP", "FDS", "EF", "STE", "ES1", "ES2", "ES3", "PP", "SPP"}
 
 NORMAL_BLOCKS = [
     "Block A", "Block A 1-2", "Block A 3-4",
@@ -1385,7 +1385,7 @@ class MainWindow(QMainWindow):
         self.create_zone_box(flow_grid, "FD", flow_color_b, 1, 8, True, colspan=8, watermark_text="FD")
         self.create_zone_box(flow_grid, "KHO_E", flow_color_d, 1, 16, True, colspan=8, watermark_text="KHO E")
         self.create_zone_box(flow_grid, "EF", flow_color_e, 1, 24, True, colspan=8, watermark_text="EF")
-        self.create_zone_box(flow_grid, "ES1", flow_color_e, 1, 32, True, colspan=8, watermark_text="ES1")
+        self.create_zone_box(flow_grid, "ES123", flow_color_e, 1, 32, True, colspan=8, watermark_text="ES1 + ES2 + ES3")
         self.create_zone_box(flow_grid, "STE", flow_color_e, 1, 40, True, colspan=8, watermark_text="STE")
         self.create_zone_box(flow_grid, "SPP_PP", flow_color_b, 1, 48, True, colspan=8, watermark_text="SPP + PP")
 
