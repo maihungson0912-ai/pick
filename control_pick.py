@@ -38,7 +38,7 @@ ZONE_CFG_B2 = {"B2"}
 ZONE_CFG_B4 = {"B4"}
 
 ZONE_CFG_C = {"C1", "C2", "C3", "C4",}
-ZONE_CFG_E = {"E1", "E2", "E3", "E4", "TOP", "REP", "FDS", "EF", "STE", "ES1", "PP", "SPP"}
+ZONE_CFG_E = {"E1", "E2", "E3", "E4", "TOP", "REP", "FDS", "EF", "STE", "ES1", "PP", "SPP","ES2"}
 
 NORMAL_BLOCKS = [
     "Block A", "Block A 1-2", "Block A 3-4",
