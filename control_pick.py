@@ -36,13 +36,14 @@ ZONE_CFG_A34 = {"A3", "A4"}
 ZONE_CFG_B = {"B1", "B2", "B3", "B4", "B5", "HV", "FD", "DG"}
 ZONE_CFG_B2 = {"B2"}
 ZONE_CFG_B4 = {"B4"}
+ZONE_CFG_B13DF = {"B1", "B3", "DG", "FD"}   # Ô mới: B1+B3+DG+FD
 
 ZONE_CFG_C = {"C1", "C2", "C3", "C4",}
 ZONE_CFG_E = {"E1", "E2", "E3", "E4", "TOP", "REP", "FDS", "EF", "STE", "ES1", "ES2", "ES3", "PP", "SPP"}
 
 NORMAL_BLOCKS = [
     "Block A", "Block A 1-2", "Block A 3-4",
-    "Block B", "Block B2", "Block B4",
+    "Block B", "Block B2", "Block B4", "Block B13DF",
     "Block C", "Block E",
     "Block A&B", "Block B&C", "Block A&B&C", "Block A&B&C&E"
 ]
@@ -319,6 +320,8 @@ class WMSUpdateRuleThread(QThread):
                 normal_zones.update(ZONE_CFG_B2)
             elif self.target_zone == "Block B4":
                 normal_zones.update(ZONE_CFG_B4)
+            elif self.target_zone == "Block B13DF":
+                normal_zones.update(ZONE_CFG_B13DF)
             elif self.target_zone == "Block C":
                 normal_zones.update(ZONE_CFG_C)
             elif self.target_zone == "Block E":
@@ -549,6 +552,8 @@ class FetchTasksThread(QThread):
                         counts["Block B2"][task_type] += 1
                     elif in_b4 and not in_b2 and not other_b:
                         counts["Block B4"][task_type] += 1
+                    elif not (t_zones & (ZONE_CFG_B - ZONE_CFG_B13DF)):
+                        counts["Block B13DF"][task_type] += 1
                     else:
                         counts["Block B"][task_type] += 1
                 elif has_c:
@@ -680,6 +685,8 @@ class FetchDynamicTasksThread(QThread):
                             record_task("Block B2")
                         elif in_b4 and not in_b2 and not other_b:
                             record_task("Block B4")
+                        elif not (t_zones & (ZONE_CFG_B - ZONE_CFG_B13DF)):
+                            record_task("Block B13DF")
                         else:
                             record_task("Block B")
                     elif has_c:
@@ -1339,9 +1346,9 @@ class MainWindow(QMainWindow):
         self.create_zone_box(normal_grid, "Block B", "#F59E0B", 0, 3, True, watermark_text="B")
         self.create_zone_box(normal_grid, "Block B2", "#D97706", 0, 4, True, watermark_text="B2")
 
-        # Hàng 1: B4, C, A&B, E, A&B&C&E
+        # Hàng 1: B4, B1+B3+DG+FD, A&B, E, A&B&C&E
         self.create_zone_box(normal_grid, "Block B4", "#B45309", 1, 0, True, watermark_text="B4")
-        self.create_zone_box(normal_grid, "Block C", "#8B5CF6", 1, 1, True, watermark_text="C")
+        self.create_zone_box(normal_grid, "Block B13DF", "#8B5CF6", 1, 1, True, watermark_text="B1+B3+DG+FD")
         self.create_zone_box(normal_grid, "Block A&B", "#3B82F6", 1, 2, True, watermark_text="AB")
         self.create_zone_box(normal_grid, "Block E", "#EC4899", 1, 3, True, watermark_text="E")
         self.create_zone_box(normal_grid, "Block A&B&C&E", "#9333EA", 1, 4, True, watermark_text="ABCE")
