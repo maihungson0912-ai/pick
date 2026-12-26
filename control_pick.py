@@ -773,7 +773,9 @@ class FetchFlowTasksThread(QThread):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
             f1 = executor.submit(fetch_group, "VNVLFPOG0189", flow_counts)
+            f1b = executor.submit(fetch_group, "VNVLFPOG0134", flow_counts)    # Flow thường (nhóm 134)
             f2 = executor.submit(fetch_group, "VNVLFPOG0387", ssaq_counts)
+            f2b = executor.submit(fetch_group, "VNVLFPOG0391", ssaq_counts)    # IntraNDD (nhóm 391)
             f_5am = [executor.submit(fetch_group, g, am5_counts) for g in FLOW_5AM_GROUPS]
             f3 = executor.submit(fetch_group_total, "VNVLFPOG0211", "PT_N")
             f4 = executor.submit(fetch_group_total, "VNVLFPOG0219", "PT_Q")
@@ -782,7 +784,7 @@ class FetchFlowTasksThread(QThread):
             f7 = executor.submit(fetch_group_total, "VNVLFPOG0222", "GD")
 
 
-            concurrent.futures.wait([f1, f2, f3, f4, f5, f6, f7] + f_5am)
+            concurrent.futures.wait([f1, f1b, f2, f2b, f3, f4, f5, f6, f7] + f_5am)
 
         for _d in (flow_counts, ssaq_counts, am5_counts):
             for _gz, _members in FLOW_ZONE_MEMBERS.items():
@@ -1877,7 +1879,7 @@ class MainWindow(QMainWindow):
             act_n = menu.addAction("👤 Gán Đơn Bình Thường")
             menu.addSeparator()
             act_y = menu.addAction("🔥 Gán Tất Cả Express")
-            act_a = menu.addAction("🅰️️ Gán Tất Cả AHM")
+            act_a = menu.addAction("🅰️ Gán Tất Cả AHM")
             act_s = menu.addAction("🪼 Gán SDD")
             act_v = menu.addAction("🚀 Gán NDD (50057)")
 
@@ -2105,7 +2107,7 @@ class MainWindow(QMainWindow):
                 if urg == "Y":
                     prefix = "🔥 "
                 elif urg == "A":
-                    prefix = "🅰️️ "
+                    prefix = "🅰️ "
                 elif urg == "S":
                     prefix = "🪼 "
                 elif urg == "V":
