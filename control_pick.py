@@ -1,4 +1,5 @@
 import sys
+import os
 import time
 import traceback
 import json
@@ -12,8 +13,8 @@ from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QLabel, QProgressBar, QTextEdit,
                              QPushButton, QListWidget, QAbstractItemView,
                              QListWidgetItem, QMessageBox, QGridLayout, QFrame, QMenu, QLineEdit, QSizePolicy,
-                             QStackedWidget, QShortcut)
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QRunnable, QThreadPool, pyqtSlot, QRect
+                             QStackedWidget, QShortcut, QDialog)
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QRunnable, QThreadPool, pyqtSlot, QRect, QTimer
 from PyQt5.QtGui import QFont, QColor, QKeySequence, QPainter, QCursor
 
 # --- CONSTANTS ---
@@ -48,8 +49,13 @@ NORMAL_BLOCKS = [
     "Block A&B", "Block B&C", "Block A&B&C", "Block A&B&C&E"
 ]
 
-FIREBASE_PICKER_URL = "https://ship-8a347-default-rtdb.firebaseio.com/pickers"
-FIREBASE_CONFIG_URL = "https://ship-8a347-default-rtdb.firebaseio.com/config"
+# Dữ liệu picker + cấu hình lưu tại máy (cạnh file tool)
+DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "picker_data.json")
+COOKIE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookie.json")
+WMS_HOST = "wms.ssc.shopee.vn"
+WFM_HOST = "wfm.ssc.shopee.com"
+USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
 
 
 def remove_accents(input_str):
@@ -200,6 +206,8 @@ sys.excepthook = log_uncaught_exceptions
 
 
 class WMSUpdateRuleThread(QThread):
+    synced = pyqtSignal(bool, str)
+
     def __init__(self, target_zone, picker_list, config_data, wms_cookie):
         super().__init__()
         self.target_zone = target_zone
@@ -208,8 +216,21 @@ class WMSUpdateRuleThread(QThread):
         self.wms_cookie = wms_cookie
 
     def run(self):
-        if not self.wms_cookie or not self.picker_list:
+        if not self.picker_list:
             return
+        if not self.wms_cookie:
+            self.synced.emit(False, "chưa có cookie WMS")
+            return
+        errors = []
+
+        def post_adjust(url, payload):
+            try:
+                res = requests.post(url, json=payload, headers=headers, timeout=10)
+                body = res.json()
+                if res.status_code != 200 or body.get("retcode") != 0:
+                    errors.append(f"{body.get('message') or res.status_code}")
+            except Exception as e:
+                errors.append(type(e).__name__)
 
         headers = {
             "Sec-CH-UA": '"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"',
@@ -300,10 +321,8 @@ class WMSUpdateRuleThread(QThread):
                     "flow_pick_order_group_id_list": [grp],
                     "dynamic_wave_order_group_id_list": [-1]
                 }
-                try:
-                    res = requests.post(url_mass_adjust, json=payload, headers=headers, timeout=10)
-                except Exception as e:
-                    print(f"[DEBUG] Lỗi API KHO_E: {e}")
+                post_adjust(url_mass_adjust, payload)
+            self.synced.emit(not errors, "; ".join(errors))
             return
 
         normal_zones = set()
@@ -365,10 +384,7 @@ class WMSUpdateRuleThread(QThread):
                 "flow_pick_order_group_id_list": group_ids,
                 "dynamic_wave_order_group_id_list": dynamic_wave_ids
             }
-            try:
-                requests.post(url_mass_adjust, json=payload, headers=headers, timeout=10)
-            except Exception as e:
-                print(f"[DEBUG] Lỗi Exception mass_adjust_staff_picking_rule: {e}")
+            post_adjust(url_mass_adjust, payload)
 
         urgent_all_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") == "Y"]
         urgent_ahm_staff = [p["user_id"] for p in self.picker_list if p.get("urgent") == "A"]
@@ -415,6 +431,8 @@ class WMSUpdateRuleThread(QThread):
             do_post(urgent_ahm_staff, target_z_list, ["SA4"], ["50033", "50044"], ["VNVLFPOG0053"], "AHM Staff")
             do_post(urgent_sdd_staff, target_z_list, ["SA4"], ["50051"], ["VNVLFPOG0053"], "SDD Staff")
             do_post(urgent_ndd_staff, target_z_list, ["SA4"], ["50057"], ["VNVLFPOG0053"], "NDD Staff")
+
+        self.synced.emit(not errors, "; ".join(errors))
 
 
 class FetchTasksThread(QThread):
@@ -793,86 +811,128 @@ class FetchFlowTasksThread(QThread):
         self.tasks_fetched.emit({"normal": flow_counts, "ssaq": ssaq_counts, "am5": am5_counts, "kho_e": kho_e_counts})
 
 
-class FirebaseUpdateThread(QThread):
-    finished_signal = pyqtSignal()
+class LocalStore:
+    """Thay cho Firebase: đọc/ghi picker_data.json."""
+    FIELDS = ("wms_id", "name", "sex", "color", "block", "urgent", "kho_e_group", "kho_e_label")
 
-    def __init__(self, action, data=None, user_id=None):
+    def __init__(self, path=DATA_FILE):
+        self.path = path
+
+    def load(self):
+        if not os.path.exists(self.path):
+            return {"pickers": {}, "config": {}}
+        with open(self.path, encoding="utf-8-sig") as f:
+            data = json.load(f) or {}
+        data["pickers"] = data.get("pickers") or {}
+        data["config"] = data.get("config") or {}
+        return data
+
+    def update(self, action, data=None, user_id=None):
+        try:
+            db = self.load()  # file hỏng thì dừng tại đây, không ghi đè
+            if isinstance(db["pickers"], list):
+                db["pickers"] = {str(i): v for i, v in enumerate(db["pickers"]) if v is not None}
+            if action == "PUT" and data and data.get("user_id"):
+                row = {k: data.get(k, "") for k in self.FIELDS}
+                row["color"] = row["color"] or "#1E293B"
+                row["urgent"] = row["urgent"] or "N"
+                db["pickers"][str(data["user_id"])] = row
+            elif action == "PUT_CONFIG" and data:
+                db["config"] = dict(data)
+            elif action == "DELETE" and user_id:
+                db["pickers"].pop(str(user_id), None)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(db, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except Exception as e:
+            print(f"[DEBUG][LocalStore] Lỗi lưu dữ liệu: {e}")
+            QMessageBox.warning(None, "Lỗi lưu dữ liệu", f"Không ghi được {self.path}\n{e}")
+
+
+class CookieJar:
+    """Cookie dán tay, lưu ở cookie.json trên máy."""
+
+    def __init__(self):
+        try:
+            with open(COOKIE_FILE, encoding="utf-8") as f:
+                self.cookies = json.load(f)
+        except (OSError, ValueError):
+            self.cookies = {}
+
+    def header(self, host):
+        return self.cookies.get(host, "")
+
+    def save(self, host, text):
+        text = text.strip()
+        if text.lower().startswith("cookie:"):
+            text = text[7:].strip()
+        if not text:
+            return  # để trống = giữ cookie cũ
+        self.cookies[host] = text
+        try:
+            with open(COOKIE_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.cookies, f)
+        except OSError as e:
+            print(f"[DEBUG][Cookie] Không lưu được: {type(e).__name__}")
+
+
+class LoginDialog(QDialog):
+    def __init__(self, jar, parent=None):
+        super().__init__(parent)
+        self.jar = jar
+        self.setWindowTitle("Dán cookie")
+        self.resize(600, 180)
+        layout = QVBoxLayout(self)
+        self.inputs = {}
+        for title, host in (("Cookie WMS (điều người)", WMS_HOST), ("Cookie WFM (thêm người)", WFM_HOST)):
+            layout.addWidget(QLabel(title))
+            line = QLineEdit()
+            line.setEchoMode(QLineEdit.Password)
+            line.setPlaceholderText("Để trống nếu giữ cookie cũ")
+            layout.addWidget(line)
+            self.inputs[host] = line
+        btn = QPushButton("Lưu")
+        btn.clicked.connect(self.finish)
+        layout.addWidget(btn)
+
+    def finish(self):
+        for host, line in self.inputs.items():
+            self.jar.save(host, line.text())
+        self.accept()
+
+
+class CheckSessionThread(QThread):
+    checked = pyqtSignal(bool, bool)
+
+    def __init__(self, wfm_cookie, wms_cookie):
         super().__init__()
-        self.action = action
-        self.data = data
-        self.user_id = user_id
+        self.wfm_cookie = wfm_cookie
+        self.wms_cookie = wms_cookie
+
+    @staticmethod
+    def _ok(url, payload, cookie):
+        if not cookie:
+            return False
+        try:
+            headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT, "Cookie": cookie}
+            res = requests.post(url, json=payload, headers=headers, timeout=10)
+            return res.status_code == 200 and res.json().get("retcode") == 0
+        except Exception as e:
+            print(f"[DEBUG][Session] {type(e).__name__}")
+            return False
 
     def run(self):
-        try:
-            if self.action == "PUT" and self.data:
-                uid = self.data.get("user_id")
-                if not uid: return
-                safe_uid = urllib.parse.quote(str(uid), safe='')
-                payload = {
-                    "wms_id": self.data.get("wms_id", ""),
-                    "name": self.data.get("name", ""),
-                    "sex": self.data.get("sex", ""),
-                    "color": self.data.get("color", "#1E293B"),
-                    "block": self.data.get("block", ""),
-                    "urgent": self.data.get("urgent", "N"),
-                    "kho_e_group": self.data.get("kho_e_group", ""),
-                    "kho_e_label": self.data.get("kho_e_label", "")
-                }
-                url = f"{FIREBASE_PICKER_URL}/{safe_uid}.json"
-                requests.put(url, json=payload, timeout=10)
-            elif self.action == "PUT_CONFIG" and self.data:
-                url = f"{FIREBASE_CONFIG_URL}.json"
-                requests.put(url, json=self.data, timeout=10)
-            elif self.action == "DELETE" and self.user_id:
-                safe_uid = urllib.parse.quote(str(self.user_id), safe='')
-                url = f"{FIREBASE_PICKER_URL}/{safe_uid}.json"
-                requests.delete(url, timeout=10)
-        except Exception as e:
-            print(f"[DEBUG][Firebase] Lỗi Update: {e}")
-        finally:
-            self.finished_signal.emit()
-
-
-class FetchCookiesThread(QThread):
-    finished_signal = pyqtSignal(str, str)
-    error_signal = pyqtSignal(str)
-
-    def run(self):
-        wfm_cookie = ""
-        wms_cookie = ""
-        try:
-            url = "https://cookies-942c0-default-rtdb.firebaseio.com/cookies.json"
-            response = requests.get(url, timeout=10)
-            data = response.json()
-            if isinstance(data, dict):
-                w_data = data.get("wfm") or data.get("WFM")
-                if w_data:
-                    if isinstance(w_data, str):
-                        wfm_cookie = w_data
-                    elif isinstance(w_data, list):
-                        wfm_cookie = "; ".join(w_data)
-                    elif isinstance(w_data, dict) and "cookie" in w_data:
-                        wfm_cookie = "; ".join(w_data["cookie"]) if isinstance(w_data["cookie"], list) else w_data[
-                            "cookie"]
-
-                v_data = data.get("vnvl") or data.get("VNVL")
-                if v_data:
-                    if isinstance(v_data, str):
-                        wms_cookie = v_data
-                    elif isinstance(v_data, list):
-                        wms_cookie = "; ".join(v_data)
-                    elif isinstance(v_data, dict) and "cookie" in v_data:
-                        wms_cookie = "; ".join(v_data["cookie"]) if isinstance(v_data["cookie"], list) else v_data[
-                            "cookie"]
-            if not wfm_cookie: wfm_cookie = str(data)
-
-            self.finished_signal.emit(wfm_cookie.strip(), wms_cookie.strip())
-        except Exception as e:
-            self.error_signal.emit(str(e))
+        wfm = self._ok(f"https://{WFM_HOST}/api/apps/labor/staff/search_staff_v2",
+                       {"wms_user_id_list_str": "000000", "pageno": 1, "count": 1}, self.wfm_cookie)
+        wms = self._ok(f"https://{WMS_HOST}/api/v2/apps/process/taskcenter/virtual_pickingtask/search_sales_sub_picking_task",
+                       {"fulfillment_chain_dest_zone_list": [], "pageno": 1, "count": 1}, self.wms_cookie)
+        self.checked.emit(wfm, wms)
 
 
 class ProcessApiThread(QThread):
     result_ready = pyqtSignal(object)
+    lookup_failed = pyqtSignal(str)
 
     def __init__(self, raw_text, wfm_cookie, wms_cookie):
         super().__init__()
@@ -919,6 +979,7 @@ class ProcessApiThread(QThread):
                 continue
 
             if not emp_userid:
+                self.lookup_failed.emit(scanned_id)
                 continue
 
             emp_name = "Không xác định"
@@ -986,6 +1047,10 @@ class ProcessApiThread(QThread):
             except Exception as e:
                 print(f"Error fetching Staff Detail: {e}")
 
+            if emp_name == "Không xác định":
+                self.lookup_failed.emit(scanned_id)
+                continue
+
             if self.wms_cookie and emp_wmsid.isdigit():
                 try:
                     url_rule = f"https://wms.ssc.shopee.vn/api/v2/apps/process/outbound/pickingrule/get_picking_rule_detail?rule_id=Pick0024&user_id={emp_wmsid}"
@@ -1013,22 +1078,6 @@ class ProcessApiThread(QThread):
                 "urgent": "N"
             }
             self.result_ready.emit(result)
-
-
-class FetchFirebaseThread(QThread):
-    data_fetched = pyqtSignal(object, object)
-
-    def run(self):
-        try:
-            res_p = requests.get(f"{FIREBASE_PICKER_URL}.json", timeout=10)
-            pickers_data = res_p.json() if res_p.status_code == 200 else None
-
-            res_c = requests.get(f"{FIREBASE_CONFIG_URL}.json", timeout=10)
-            config_data = res_c.json() if res_c.status_code == 200 else {}
-
-            self.data_fetched.emit(pickers_data, config_data)
-        except Exception:
-            self.data_fetched.emit(None, None)
 
 
 class ScanTextEdit(QTextEdit):
@@ -1167,8 +1216,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(get_dynamic_qss(self.scale))
 
         self.active_threads = []
-        self.wfm_cookie = self.wms_cookie = ""
-        self.current_firebase_data = {}
+        self.picker_data = {}
 
         self.task_counts = {}
         self.dynamic_task_counts = {}
@@ -1184,12 +1232,17 @@ class MainWindow(QMainWindow):
             "DayShift": True
         }
 
+        self.store = LocalStore()
+        self.jar = CookieJar()
         self.init_ui()
         self.setWindowState(Qt.WindowMaximized)
-        self.start_initialization()
+        self.lbl_status.setText("Đang kiểm tra cookie...")
+        QTimer.singleShot(0, self.start_initialization)
 
     def start_thread(self, thread_obj):
         self.active_threads.append(thread_obj)
+        if isinstance(thread_obj, WMSUpdateRuleThread):
+            thread_obj.synced.connect(self.on_wms_synced)
         thread_obj.finished.connect(lambda: self.cleanup_thread(thread_obj))
         thread_obj.start()
 
@@ -1289,6 +1342,10 @@ class MainWindow(QMainWindow):
             "background-color: #10B981; color: white; border-radius: 6px; padding: 6px; font-weight: bold;")
         self.btn_shift_toggle.clicked.connect(self.on_shift_toggle_changed)
 
+        btn_login = QPushButton("🔑 Cookie")
+        btn_login.clicked.connect(self.open_login)
+
+        btn_vbox.addWidget(btn_login)
         btn_vbox.addWidget(btn_refresh)
         btn_vbox.addWidget(self.btn_delete)
         btn_vbox.addWidget(self.btn_shift_toggle)
@@ -1424,12 +1481,12 @@ class MainWindow(QMainWindow):
                 "background-color: #EF4444; color: white; border-radius: 6px; padding: 6px; font-weight: bold;")
 
         config_data = self.get_current_config()
-        self.start_thread(FirebaseUpdateThread("PUT_CONFIG", data=config_data))
+        self.store.update("PUT_CONFIG", data=config_data)
 
         self.refresh_wms_tasks()
 
         block_users = {}
-        for uid, data in self.current_firebase_data.items():
+        for uid, data in self.picker_data.items():
             block = data.get("block", "")
             if block not in block_users:
                 block_users[block] = []
@@ -1696,25 +1753,49 @@ class MainWindow(QMainWindow):
             self.btn_tab_normal.setText(f"🎯 PICK NORMAL (👤 Tổng: {total_normal})")
             self.btn_tab_flow.setText(f"🌊 FLOW PICK (👤 Tổng: {total_flow})")
 
-    def start_initialization(self):
-        cookie_thread = FetchCookiesThread()
-        cookie_thread.finished_signal.connect(self.on_cookies_fetched)
-        cookie_thread.error_signal.connect(self.on_init_error)
-        self.start_thread(cookie_thread)
+    @property
+    def wfm_cookie(self):
+        return self.jar.header(WFM_HOST)
 
-    @pyqtSlot(str, str)
-    def on_cookies_fetched(self, wfm_cookie, wms_cookie):
-        self.wfm_cookie = wfm_cookie
-        self.wms_cookie = wms_cookie
+    @property
+    def wms_cookie(self):
+        return self.jar.header(WMS_HOST)
+
+    def start_initialization(self):
+        self.refresh_all_data()
+        self.check_session(prompt=True)
+
+    def check_session(self, prompt=False):
+        thread = CheckSessionThread(self.wfm_cookie, self.wms_cookie)
+        thread.checked.connect(lambda wfm, wms: self.on_session_checked(wfm, wms, prompt))
+        self.start_thread(thread)
+
+    def on_session_checked(self, wfm_ok, wms_ok, prompt):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
-        self.lbl_status.setText("✅ Khởi động thành công!")
-        self.lbl_status.setStyleSheet("color: #10B981;")
-        self.refresh_all_data()
+        mark = lambda ok: "✅" if ok else "❌"
+        self.lbl_status.setText(f"Phiên đăng nhập: WFM {mark(wfm_ok)} | WMS {mark(wms_ok)}")
+        self.lbl_status.setStyleSheet(f"color: {'#10B981' if wfm_ok and wms_ok else '#EF4444'};")
+        if prompt and not (wfm_ok and wms_ok):
+            self.open_login()
 
-    @pyqtSlot(str)
-    def on_init_error(self, err):
-        self.lbl_status.setText(f"❌ Lỗi: {err}")
+    def open_login(self):
+        dialog = LoginDialog(self.jar, self)
+        result = dialog.exec_()
+        dialog.deleteLater()
+        if result == QDialog.Accepted:
+            QTimer.singleShot(500, self.after_login)
+
+    def after_login(self):
+        self.refresh_all_data()
+        self.check_session()
+
+    def on_wms_synced(self, ok, message):
+        self.lbl_status.setText("✅ WMS đã nhận lệnh điều người." if ok else f"❌ WMS chưa nhận: {message}")
+        self.lbl_status.setStyleSheet(f"color: {'#10B981' if ok else '#EF4444'};")
+
+    def on_lookup_failed(self, scanned_id):
+        self.lbl_status.setText(f"❌ Không lấy được thông tin {scanned_id}. Kiểm tra ID hoặc đăng nhập lại.")
         self.lbl_status.setStyleSheet("color: #EF4444;")
 
     def on_scan_triggered(self, text):
@@ -1723,6 +1804,7 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText("Đang gọi API lấy thông tin nhân sự...")
         self.lbl_status.setStyleSheet("color: #3B82F6;")
         api_thread = ProcessApiThread(text, self.wfm_cookie, self.wms_cookie)
+        api_thread.lookup_failed.connect(self.on_lookup_failed)
         api_thread.result_ready.connect(self.add_item_to_ui_and_firebase)
         self.start_thread(api_thread)
 
@@ -1731,14 +1813,14 @@ class MainWindow(QMainWindow):
         uid = data.get("user_id", "")
         if not uid: return
 
-        if uid in self.current_firebase_data:
-            data["block"] = self.current_firebase_data[uid].get("block", "")
-            data["urgent"] = self.current_firebase_data[uid].get("urgent", "N")
-            if "kho_e_group" in self.current_firebase_data[uid]:
-                data["kho_e_group"] = self.current_firebase_data[uid].get("kho_e_group")
-                data["kho_e_label"] = self.current_firebase_data[uid].get("kho_e_label")
+        if uid in self.picker_data:
+            data["block"] = self.picker_data[uid].get("block", "")
+            data["urgent"] = self.picker_data[uid].get("urgent", "N")
+            if "kho_e_group" in self.picker_data[uid]:
+                data["kho_e_group"] = self.picker_data[uid].get("kho_e_group")
+                data["kho_e_label"] = self.picker_data[uid].get("kho_e_label")
 
-        self.current_firebase_data[uid] = data
+        self.picker_data[uid] = data
 
         for lb in self.listboxes.values():
             for i in range(lb.count()):
@@ -1780,7 +1862,7 @@ class MainWindow(QMainWindow):
         target_lb.addItem(item)
         target_lb.scrollToBottom()
 
-        self.start_thread(FirebaseUpdateThread("PUT", data=data))
+        self.store.update("PUT", data=data)
         self.lbl_status.setText(f"✅ Đã thêm {data['name']}")
         self.lbl_status.setStyleSheet("color: #10B981;")
         self.update_all_badges()
@@ -1789,8 +1871,8 @@ class MainWindow(QMainWindow):
     @pyqtSlot(str, list)
     def on_items_dropped_to_zone(self, zone_id, dropped_data):
         for data in dropped_data:
-            self.current_firebase_data[data["user_id"]] = data
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.picker_data[data["user_id"]] = data
+            self.store.update("PUT", data=data)
 
         wms_thread = WMSUpdateRuleThread(zone_id, dropped_data, self.get_current_config(), self.wms_cookie)
         self.start_thread(wms_thread)
@@ -1845,8 +1927,8 @@ class MainWindow(QMainWindow):
         item.setText(f'{prefix}{data.get("name", "N/A")} - {data.get("wms_id", "")}')
         item.setData(Qt.UserRole, data)
 
-        self.current_firebase_data[data["user_id"]] = data
-        self.start_thread(FirebaseUpdateThread("PUT", data=data))
+        self.picker_data[data["user_id"]] = data
+        self.store.update("PUT", data=data)
 
         wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
         self.start_thread(wms_thread)
@@ -1890,7 +1972,7 @@ class MainWindow(QMainWindow):
         if not action: return
 
         if action == act_del:
-            self.start_thread(FirebaseUpdateThread("DELETE", user_id=data["user_id"]))
+            self.store.update("DELETE", user_id=data["user_id"])
             list_widget.takeItem(list_widget.row(item))
             self.update_all_badges()
 
@@ -1915,8 +1997,8 @@ class MainWindow(QMainWindow):
             item.setText(f'[{data["kho_e_label"]}] {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
 
-            self.current_firebase_data[data["user_id"]] = data
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.picker_data[data["user_id"]] = data
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1925,7 +2007,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "Y"
             item.setText(f'🔥 {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1934,7 +2016,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "A"
             item.setText(f'🅰️ {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1943,7 +2025,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "S"
             item.setText(f'🪼 {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1952,7 +2034,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "V"
             item.setText(f'🚀 {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1961,8 +2043,8 @@ class MainWindow(QMainWindow):
             data["urgent"] = "F"
             item.setText(f'⏰ {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.current_firebase_data[data["user_id"]] = data
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.picker_data[data["user_id"]] = data
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1971,7 +2053,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "Q"
             item.setText(f'🚀 {data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1980,7 +2062,7 @@ class MainWindow(QMainWindow):
             data["urgent"] = "N"
             item.setText(f'{data.get("name", "N/A")} - {data.get("wms_id", "")}')
             item.setData(Qt.UserRole, data)
-            self.start_thread(FirebaseUpdateThread("PUT", data=data))
+            self.store.update("PUT", data=data)
             wms_thread = WMSUpdateRuleThread(data.get("block"), [data], self.get_current_config(), self.wms_cookie)
             self.start_thread(wms_thread)
             self.trigger_search_update()
@@ -1991,7 +2073,7 @@ class MainWindow(QMainWindow):
             for item in list(lb.selectedItems()):
                 data = item.data(Qt.UserRole)
                 deleted_pickers.append(data)
-                self.start_thread(FirebaseUpdateThread("DELETE", user_id=data["user_id"]))
+                self.store.update("DELETE", user_id=data["user_id"])
                 lb.takeItem(lb.row(item))
 
         self.update_all_badges()
@@ -2003,11 +2085,13 @@ class MainWindow(QMainWindow):
         self.trigger_search_update()
 
     def refresh_all_data(self):
-        self.lbl_status.setText("🔄 Đang đồng bộ dữ liệu Picker và Config...")
-        self.progress_bar.setRange(0, 0)
-        fetch_thread = FetchFirebaseThread()
-        fetch_thread.data_fetched.connect(self.on_firebase_fetched)
-        self.start_thread(fetch_thread)
+        try:
+            db = self.store.load()
+        except Exception as e:
+            print(f"[DEBUG][LocalStore] {e}")
+            self.on_data_loaded(None, None)
+            return
+        self.on_data_loaded(db["pickers"], db["config"])
 
     def refresh_wms_tasks(self):
         self.lbl_status.setText("🔄 Đang lấy danh sách Tasks WMS...")
@@ -2044,8 +2128,7 @@ class MainWindow(QMainWindow):
         self.kho_e_task_counts = counts.get("kho_e", {})
         self.update_all_badges()
 
-    @pyqtSlot(object, object)
-    def on_firebase_fetched(self, pickers_dict, config_dict):
+    def on_data_loaded(self, pickers_dict, config_dict):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
 
@@ -2072,13 +2155,13 @@ class MainWindow(QMainWindow):
             self.btn_shift_toggle.blockSignals(False)
 
         if pickers_dict is None:
-            self.lbl_status.setText("❌ Lỗi đồng bộ Firebase!")
+            self.lbl_status.setText("❌ Không đọc được picker_data.json!")
             self.lbl_status.setStyleSheet("color: #EF4444;")
             self.refresh_wms_tasks()
             return
 
         for lb in self.listboxes.values(): lb.clear()
-        self.current_firebase_data = {}
+        self.picker_data = {}
 
         if not pickers_dict:
             self.update_all_badges()
@@ -2091,7 +2174,7 @@ class MainWindow(QMainWindow):
         for k, v in pickers_dict.items():
             if isinstance(v, dict):
                 v["user_id"] = str(k)
-                self.current_firebase_data[str(k)] = v
+                self.picker_data[str(k)] = v
 
             block_name = str(v.get("block", "")).strip()
             fallback_lb = self.listboxes.get("", list(self.listboxes.values())[0])
@@ -2125,7 +2208,7 @@ class MainWindow(QMainWindow):
             target_lb.addItem(item)
 
         self.update_all_badges()
-        self.lbl_status.setText("✅ Đã đồng bộ Firebase thành công!")
+        self.lbl_status.setText("✅ Đã tải dữ liệu.")
         self.lbl_status.setStyleSheet("color:  #10B981;")
         self.refresh_wms_tasks()
         self.trigger_search_update()
